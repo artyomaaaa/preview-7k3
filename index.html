@@ -1,0 +1,53 @@
+<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex,nofollow,noarchive"><meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src blob: data:; connect-src 'self'; form-action 'none'; base-uri 'none'">
+<title>Просмотр</title><style>html,body{margin:0;height:100%;background:#141414;color:#eee;font:15px system-ui,sans-serif}body{display:flex;flex-direction:column}[hidden]{display:none!important}
+#gate{margin:auto;display:flex;flex-direction:column;gap:12px;width:min(340px,86vw)}input,button{font:inherit;color:inherit;background:#262626;border:1px solid #444;border-radius:6px;padding:8px 10px}button{cursor:pointer}#msg{min-height:1.4em;color:#e6b04a}
+nav{display:flex;flex-wrap:wrap;gap:6px;padding:8px;align-items:center}nav button{padding:5px 10px}button[aria-pressed=true]{background:#e6b04a;color:#111;border-color:#e6b04a}#load{color:#aaa;margin-left:6px}iframe{flex:1;border:0;width:100%}</style></head><body>
+<form id="gate"><label for="pw">Пароль</label><input id="pw" type="password" autocomplete="off" autofocus><button>Открыть</button><div id="msg" role="status"></div></form>
+<nav hidden><span id="load" role="status"></span></nav><iframe hidden title="Просмотр"></iframe>
+<script>
+'use strict';
+const SALT='e55a84f8b9171db9917765c1161ee33b',ITER=1000000,q=s=>document.querySelector(s),enc=new TextEncoder();
+let key=null,index=null,turn=0,urls=[];window.VIEW=null;
+const hex=s=>Uint8Array.from(s.match(/../g),x=>parseInt(x,16));
+async function derive(p){const k=await crypto.subtle.importKey('raw',enc.encode(p),'PBKDF2',false,['deriveKey']);
+ return crypto.subtle.deriveKey({name:'PBKDF2',hash:'SHA-256',salt:hex(SALT),iterations:ITER},k,{name:'AES-GCM',length:256},false,['decrypt'])}
+async function get(name,progress){const r=await fetch(name);if(!r.ok)throw Error('Файл не загрузился ('+r.status+')');
+ const total=+r.headers.get('content-length')||0,parts=[];let n=0;const rd=r.body.getReader();
+ for(;;){const{done,value}=await rd.read();if(done)break;parts.push(value);n+=value.length;if(progress)progress(n/1e6,total/1e6)}
+ return new Uint8Array(await new Blob(parts).arrayBuffer())}
+async function open(name,progress){const b=await get(name,progress);
+ const plain=await crypto.subtle.decrypt({name:'AES-GCM',iv:b.subarray(0,12),additionalData:enc.encode(name)},key,b.subarray(12));
+ const u=new Uint8Array(await new Response(new Blob([plain]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer());
+ const n=new DataView(u.buffer).getUint32(0,true),h=JSON.parse(new TextDecoder().decode(u.subarray(4,4+n)));
+ return{h,blob:i=>{const[o,l]=h.blobs[i];return u.subarray(4+n+o,4+n+o+l)}}}
+// byte planes, one component after another -> interleaved values
+function planes(b,Type,c){const w=Type.BYTES_PER_ELEMENT,n=b.length/w,m=n/c,out=new Uint8Array(b.length);
+ for(let k=0;k<w;k++)for(let a=0;a<c;a++){let s=k*n+a*m;for(let i=0;i<m;i++)out[(i*c+a)*w+k]=b[s++]}return new Type(out.buffer)}
+function edgesOf(t,n){const k=new Float64Array(t.length);
+ for(let i=0;i<t.length;i+=3)for(let j=0;j<3;j++){const a=t[i+j],b=t[i+(j+1)%3];k[i+j]=a<b?a*n+b:b*n+a}
+ k.sort();let c=0;for(let i=0;i<k.length;i++)if(!i||k[i]!==k[i-1])k[c++]=k[i];
+ const e=new Uint32Array(c*2);for(let i=0;i<c;i++){e[2*i]=Math.floor(k[i]/n);e[2*i+1]=k[i]%n}return e}
+const say=t=>q('#load').textContent=t,meter=what=>(a,b)=>say(what+' '+a.toFixed(0)+(b?' / '+b.toFixed(0):'')+' МБ');
+async function go(id){const my=++turn,item=index.items.find(x=>x.id===id)||index.items[0];
+ for(const b of q('nav').querySelectorAll('button'))b.setAttribute('aria-pressed',b.dataset.c===item.id);history.replaceState(null,'','#'+item.id);
+ try{const f=await open(item.file,(a,b)=>{if(my===turn)meter('Загрузка')(a,b)});if(my!==turn)return;
+  urls.forEach(URL.revokeObjectURL);urls=[];const d=f.h.data;
+  d.triangles=f.blob(d.triangles).slice();d.edges=f.blob(d.edges).slice();
+  for(const s of Object.values(d.stages)){s.position=planes(f.blob(s.position),Float32Array,3);s.normal=planes(f.blob(s.normal),Float32Array,3);
+   if(s.surface_error_mm!=null)s.surface_error_mm=planes(f.blob(s.surface_error_mm),Float32Array,1)}
+  for(const v of d.views){v.photo=URL.createObjectURL(new Blob([f.blob(v.photo)],{type:'image/jpeg'}));urls.push(v.photo)}
+  window.VIEW={data:d,scan:async()=>{const g=await open(item.scan,(a,b)=>{if(my===turn)meter('Скан')(a,b)}),s=g.h.data;if(my===turn)say('');
+   s.position=planes(g.blob(0),Float32Array,3);s.normal=Float32Array.from(planes(g.blob(1),Int16Array,3),x=>x/32767);
+   s.triangles=new Uint32Array(g.blob(2).slice().buffer);s.edges=edgesOf(s.triangles,s.vertex_count);return s}};
+  q('iframe').srcdoc=index.template;say('')}
+ catch(e){if(my===turn)say(e.message||'Не удалось открыть')}}
+q('#gate').onsubmit=async e=>{e.preventDefault();const m=q('#msg'),b=q('#gate button');
+ if(!window.isSecureContext||!window.DecompressionStream){m.textContent='Нужен свежий браузер и https.';return}
+ b.disabled=true;m.textContent='Проверяю…';
+ try{key=await derive(q('#pw').value.trim());index=(await open('m.bin')).h}
+ catch(x){key=null;m.textContent=x.name==='OperationError'?'Неверный пароль':x.message;b.disabled=false;return}
+ q('#pw').value='';q('#gate').hidden=true;q('nav').hidden=q('iframe').hidden=false;
+ for(const it of index.items){const n=document.createElement('button');n.textContent=it.name;n.dataset.c=it.id;n.onclick=()=>go(it.id);q('nav').insertBefore(n,q('#load'))}
+ go(location.hash.slice(1))};
+</script></body></html>
